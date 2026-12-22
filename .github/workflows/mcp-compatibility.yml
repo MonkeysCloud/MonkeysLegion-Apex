@@ -1,0 +1,22 @@
+name: MCP compatibility
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mcp: ['^1.0', '^2.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - run: composer require "monkeyscloud/monkeyslegion-mcp:${{ matrix.mcp }}" --no-interaction --no-plugins --no-scripts
+      - run: vendor/bin/phpunit
