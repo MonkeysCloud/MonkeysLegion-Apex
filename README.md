@@ -392,6 +392,28 @@ $googleFormat    = ToolSchemaCompiler::google([new WeatherTools()]);
 
 ---
 
+## Tool approval policies
+
+Pass a `ToolPolicy` to `Agent`, `AI::generate()`, or `ToolExecutor` to restrict a run. Use a separate policy for each tenant, selected by application code after authentication—not by model input. Unlisted tools are denied when a policy is set.
+
+```php
+use MonkeysLegion\Apex\Agent\Agent;
+use MonkeysLegion\Apex\Pipeline\PipelineContext;
+use MonkeysLegion\Apex\Pipeline\Step\HumanInLoopStep;
+use MonkeysLegion\Apex\Tool\{ToolDecision, ToolPolicy};
+
+$policy = new ToolPolicy([
+    'list_drafts' => ToolDecision::Allow,
+    'publish_draft' => ToolDecision::Confirm,
+    'delete_draft' => ToolDecision::Deny,
+], new HumanInLoopStep(
+    static fn (PipelineContext $context): bool => $reviewer->approve($context->get('tool_call')),
+));
+$agent = new Agent('editor', 'Review drafts', $ai, tools: [$draftTools], toolPolicy: $policy);
+```
+
+`Confirm` requires the reviewer to return `true` for that exact call. Missing or failed reviews deny execution. Policy-bound calls run sequentially so approval stays in the calling process. Argument validation checks declared fields, primitive types, enums and numeric bounds before review. Tools must still enforce resource ownership and treat model-generated arguments as untrusted. Without a policy, existing registered tools retain their prior behavior.
+
 ## Multi-Step Tool Loops
 
 Autonomous tool loops where the AI decides which tools to call and when to stop.

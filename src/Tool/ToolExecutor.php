@@ -30,6 +30,7 @@ final class ToolExecutor
     public function __construct(
         private readonly ToolRegistry $registry,
         private readonly float $timeout = 30.0,
+        private readonly ?ToolPolicy $policy = null,
     ) {}
 
     /**
@@ -49,7 +50,25 @@ final class ToolExecutor
 
         try {
             $method = $tool['method'];
+            if ($this->policy !== null) {
+                if ($this->policy->decision($toolCall->name) === ToolDecision::Deny) {
+                    return new ToolResult($toolCall->id, null, false, 'Tool denied by policy.');
+                }
+                if (!ToolArgumentValidator::accepts($toolCall->arguments, $this->registry->argumentSchema($toolCall->name))) {
+                    return new ToolResult($toolCall->id, null, false, 'Tool arguments do not match the schema.');
+                }
+            }
             $args = $this->resolveArguments($method, $toolCall->arguments);
+            if ($this->policy !== null) {
+                try {
+                    $approved = $this->policy->approves($toolCall);
+                } catch (\Throwable) {
+                    $approved = false;
+                }
+                if (!$approved) {
+                    return new ToolResult($toolCall->id, null, false, 'Tool confirmation was not granted.');
+                }
+            }
             $output = $method->invokeArgs($tool['object'], $args);
 
             return new ToolResult(
@@ -79,7 +98,9 @@ final class ToolExecutor
      */
     public function executeAll(array $toolCalls): array
     {
-        if (count($toolCalls) > 1 && ForkResultChannel::available()) {
+        // Keep policy-bound calls on the caller thread so reviewers can use
+        // application state and approval is never requested in a fork.
+        if ($this->policy === null && count($toolCalls) > 1 && ForkResultChannel::available()) {
             return $this->executeParallel($toolCalls);
         }
 

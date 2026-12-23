@@ -30,7 +30,7 @@ use MonkeysLegion\Apex\Memory\SlidingWindowMemory;
  * Parallel orchestration — all agents receive the same input.
  *
  * Uses forked workers with replayable in-memory conversation state. Other
- * memory backends run sequentially to avoid losing state or repeating writes.
+ * memory backends and tool approval policies run sequentially on the caller.
  * Worker or IPC failures are reported without re-running the agent.
  */
 final class ParallelOrchestrator implements OrchestratorInterface
@@ -52,7 +52,7 @@ final class ParallelOrchestrator implements OrchestratorInterface
             $memory = $agent->memory();
             $id = spl_object_id($memory);
             if ((!($memory instanceof SlidingWindowMemory) && !($memory instanceof ConversationMemory))
-                || isset($seen[$id])) {
+                || isset($seen[$id]) || $agent->hasToolPolicy()) {
                 return $this->runSequentialFallback($agents, $task);
             }
             $seen[$id] = true;

@@ -32,7 +32,9 @@ use MonkeysLegion\Apex\Schema\Schema;
 use MonkeysLegion\Apex\Schema\SchemaCompiler;
 use MonkeysLegion\Apex\Schema\SchemaValidator;
 use MonkeysLegion\Apex\Streaming\TextStream;
+use MonkeysLegion\Apex\Tool\ToolDecision;
 use MonkeysLegion\Apex\Tool\ToolExecutor;
+use MonkeysLegion\Apex\Tool\ToolPolicy;
 use MonkeysLegion\Apex\Tool\ToolRegistry;
 
 /**
@@ -64,6 +66,7 @@ final class AI
         ?string      $system = null,
         ?string      $model = null,
         array        $options = [],
+        ?ToolPolicy  $toolPolicy = null,
     ): Response {
         $messages = $this->normalizeInput($input, $system);
 
@@ -72,8 +75,17 @@ final class AI
         if (isset($options['tools'])) {
             $registry->register($options['tools']);
             $options['tools'] = $registry->compile();
+            if ($toolPolicy !== null) {
+                $options['tools'] = array_values(array_filter(
+                    $options['tools'],
+                    static fn (array $tool): bool => $toolPolicy->decision($tool['function']['name']) !== ToolDecision::Deny,
+                ));
+                if ($options['tools'] === []) {
+                    unset($options['tools']);
+                }
+            }
         }
-        $executor = new ToolExecutor($registry);
+        $executor = new ToolExecutor($registry, policy: $toolPolicy);
 
         if ($model !== null) {
             $options['model'] = $model;
