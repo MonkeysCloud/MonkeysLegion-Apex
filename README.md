@@ -1330,94 +1330,34 @@ $vectors = $manager->embedBatch(['Hello', 'World']);
 
 ## MCP Server (Model Context Protocol)
 
-Serve tools, resources, and prompts via the Model Context Protocol.
+Use [MonkeysLegion MCP](https://github.com/MonkeysCloud/MonkeysLegion-MCP) to serve tools, resources, and prompts. The Apex `MCPServer`, `MCPClient`, and `MCPPrompt` names remain as deprecated compatibility wrappers, not a separate protocol implementation.
 
-**Protocol Support:** `2025-11-25` (latest) with backward compatibility for `2024-11-05` and `2025-03-26`.
-
-```php
-use MonkeysLegion\Apex\MCP\{MCPServer, MCPPrompt};
-
-$server = new MCPServer();
-
-// Register tools
-$server->tool('calculate', 'Perform math calculations', [
-    'type' => 'object',
-    'properties' => [
-        'expression' => ['type' => 'string', 'description' => 'Math expression'],
-    ],
-    'required' => ['expression'],
-], function (array $args) {
-    return ['result' => eval("return {$args['expression']};")];
-});
-
-// Register resources
-$server->resource('config', 'file:///config.json', json_encode($config), 'application/json');
-
-// Register prompt templates (MCP 2025-03-26+)
-$server->prompt(new MCPPrompt(
-    name: 'summarize',
-    description: 'Summarize a document',
-    arguments: ['text' => ['description' => 'Text to summarize', 'required' => true]],
-    messages: [
-        ['role' => 'user', 'content' => ['type' => 'text', 'text' => 'Summarize: {text}']],
-    ],
-));
-
-// Handle incoming JSON-RPC requests (Streamable HTTP transport)
-$request = json_decode(file_get_contents('php://input'), true);
-$response = $server->handle($request, getallheaders());
-
-// Set response headers
-foreach ($server->responseHeaders() as $name => $value) {
-    header("{$name}: {$value}");
-}
-echo json_encode($response);
-
-// Supported methods:
-// - initialize        → Server capabilities + session ID
-// - tools/list        → List all tools
-// - tools/call        → Execute a tool (with input validation)
-// - resources/list    → List all resources
-// - resources/read    → Read a resource
-// - prompts/list      → List prompt templates
-// - prompts/get       → Resolve a prompt with arguments
-// - ping              → Health check
-```
+For current SDK transports, install `monkeyscloud/monkeyslegion-mcp:^2.2` and the package's documented SDK dependencies. Register tools with `McpServer::addTool()`, resources with `addResource()`, and prompts with `addPrompt(new PromptDefinition(...))`. Serve the registry with `SdkStdioAdapter` for local subprocess clients, or with authenticated `SdkHttpMiddleware` for Streamable HTTP. Do not mount the registry's raw JSON-RPC handler as an HTTP endpoint; use the middleware to enforce the transport and authorization checks.
 
 ---
 
 ## MCP Client
 
-Connect to external MCP servers. Supports protocol version negotiation and session management.
+Use the MCP package's native HTTP client directly. This keeps protocol negotiation, session handling, and authenticated transport configuration outside Apex.
 
 ```php
-use MonkeysLegion\Apex\MCP\MCPClient;
+use MonkeysLegion\Mcp\Client\{ClientConfig, McpClient};
 
-$client = new MCPClient(
-    serverUrl: 'http://localhost:8080/mcp',
-    timeout: 30.0,
-);
-
-// Initialize — negotiates protocol version + establishes session
-$capabilities = $client->initialize();
-echo $client->protocolVersion(); // '2025-11-25'
-echo $client->sessionId();       // auto-captured from server
-
-// Tools
+// Supply a token for this configured, trusted endpoint.
+$client = new McpClient(new ClientConfig(
+    serverUrl: 'http://127.0.0.1:8080/mcp',
+    requestedVersion: '2026-07-28',
+    headers: ['Authorization' => 'Bearer ' . $token],
+));
+$client->initialize();
 $tools = $client->listTools();
-$result = $client->callTool('calculate', ['expression' => '2 + 2']);
-
-// Resources
-$resources = $client->listResources();
-$content   = $client->readResource('file:///config.json');
-
-// Prompts (MCP 2025-03-26+)
-$prompts  = $client->listPrompts();
-$resolved = $client->getPrompt('summarize', ['text' => 'Long article...']);
-
-// Health check
-$client->ping();
+$result = $client->callTool('catalog_lookup', ['sku' => 'ABC-123']);
+if (($result['isError'] ?? false) || ($result['resultType'] ?? null) === 'input_required') {
+    throw new RuntimeException('The catalog tool did not return a completed result.');
+}
 ```
+
+Treat remote tool results as untrusted data. Do not automatically register every discovered tool with an agent; wrap only the calls the application explicitly allows. The example uses the stateless protocol; legacy session-based peers may require a different `requestedVersion`.
 
 ---
 

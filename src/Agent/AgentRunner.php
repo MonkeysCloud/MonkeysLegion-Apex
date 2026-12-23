@@ -60,7 +60,7 @@ final class AgentRunner
      */
     public function runAgent(Agent $agent, string $task): Response
     {
-        $this->logger?->info("Agent [{$agent->name}] starting", ['task' => mb_substr($task, 0, 100)]);
+        $this->logger?->info("Agent [{$agent->name}] starting", ['task_length' => strlen($task)]);
 
         $response = $agent->run($task);
 
@@ -83,7 +83,7 @@ final class AgentRunner
     public function runCrew(Crew $crew, string $task): array
     {
         $this->logger?->info("Crew [{$crew->name}] starting ({$crew->process->value})", [
-            'task' => mb_substr($task, 0, 100),
+            'task_length' => strlen($task),
         ]);
 
         $results = $crew->run($task);
@@ -114,7 +114,7 @@ final class AgentRunner
         }
 
         $this->logger?->info("Handoff: {$from->name} → {$to->name}", [
-            'summary' => $summary,
+            'summary_length' => strlen($summary),
         ]);
 
         return $handoff;

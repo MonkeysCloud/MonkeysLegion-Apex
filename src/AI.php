@@ -46,16 +46,10 @@ use MonkeysLegion\Apex\Tool\ToolRegistry;
  */
 final class AI
 {
-    private ToolRegistry $toolRegistry;
-    private ToolExecutor $toolExecutor;
-
     public function __construct(
         private readonly ProviderInterface $provider,
         private readonly ?CostTracker $costTracker = null,
-    ) {
-        $this->toolRegistry = new ToolRegistry();
-        $this->toolExecutor = new ToolExecutor($this->toolRegistry);
-    }
+    ) {}
 
     // ─── Text Generation ─────────────────────────────────
 
@@ -73,11 +67,13 @@ final class AI
     ): Response {
         $messages = $this->normalizeInput($input, $system);
 
-        // Register tool objects if provided
+        // An AI instance can be shared across agents; their tool allowlists are per call.
+        $registry = new ToolRegistry();
         if (isset($options['tools'])) {
-            $this->toolRegistry->register($options['tools']);
-            $options['tools'] = $this->toolRegistry->compile();
+            $registry->register($options['tools']);
+            $options['tools'] = $registry->compile();
         }
+        $executor = new ToolExecutor($registry);
 
         if ($model !== null) {
             $options['model'] = $model;
@@ -95,12 +91,14 @@ final class AI
             $allMessages[] = Message::assistant($response->content, $response->toolCalls);
 
             // Execute tools and add results
-            $results = $this->toolExecutor->executeAll($response->toolCalls);
+            $results = $executor->executeAll($response->toolCalls);
             foreach ($results as $result) {
-                $encoded = is_string($result->output)
-                    ? $result->output
-                    : json_encode($result->output, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-                // Enforce maximum tool output size to prevent context injection
+                $encoded = !$result->success
+                    ? 'Tool execution failed.'
+                    : (is_string($result->output)
+                        ? $result->output
+                        : json_encode($result->output, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+                // Bound the amount of tool output included in model context.
                 if (mb_strlen($encoded) > 100_000) {
                     $encoded = mb_substr($encoded, 0, 100_000) . '... [truncated]';
                 }

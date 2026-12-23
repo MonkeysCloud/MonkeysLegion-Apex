@@ -87,7 +87,6 @@ final class TelemetryMiddleware implements MiddlewareInterface
                 $errorData = [
                     'model'      => $context->model,
                     'latency_ms' => round($elapsed, 2),
-                    'error'      => $e->getMessage(),
                     'exception'  => $e::class,
                 ];
 
