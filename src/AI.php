@@ -28,6 +28,7 @@ use MonkeysLegion\Apex\Enum\Role;
 use MonkeysLegion\Apex\Exception\SchemaValidationException;
 use MonkeysLegion\Apex\Guard\Guard;
 use MonkeysLegion\Apex\Pipeline\Pipeline;
+use MonkeysLegion\Apex\Schema\DtoSchema;
 use MonkeysLegion\Apex\Schema\Schema;
 use MonkeysLegion\Apex\Schema\SchemaCompiler;
 use MonkeysLegion\Apex\Schema\SchemaValidator;
@@ -201,9 +202,66 @@ final class AI
         int          $retries = 3,
         array        $options = [],
     ): Schema {
-        $jsonSchema = SchemaCompiler::compile($schema);
-        $schemaJson = json_encode($jsonSchema, JSON_PRETTY_PRINT);
+        return $this->extractStructured(
+            (string) json_encode(SchemaCompiler::compile($schema), JSON_PRETTY_PRINT),
+            static fn (string $content): Schema => SchemaValidator::validate(
+                $schema,
+                json_decode($content, true, 512, JSON_THROW_ON_ERROR),
+            ),
+            $input,
+            $model,
+            $retries,
+            $options,
+        );
+    }
 
+    /**
+     * Extract into a plain PHP DTO using its constructor and optional inline OpenAPI metadata.
+     *
+     * @template T of object
+     * @param class-string<T> $dto
+     * @param string|list<Message> $input
+     * @param array<string, mixed> $options
+     * @param array<string, mixed> $openApiSchema
+     * @return T
+     */
+    public function extractDto(
+        string       $dto,
+        string|array $input,
+        ?string      $model = null,
+        int          $retries = 3,
+        array        $options = [],
+        array        $openApiSchema = [],
+    ): object {
+        if ($retries < 1) {
+            throw new \InvalidArgumentException('DTO extraction requires at least one attempt');
+        }
+        $schema = DtoSchema::forClass($dto, $openApiSchema);
+        return $this->extractStructured(
+            json_encode($schema->toJsonSchema(), JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR),
+            $schema->fromJson(...),
+            $input,
+            $model,
+            $retries,
+            $options,
+        );
+    }
+
+    /**
+     * @template T of object
+     * @param \Closure(string): T $decode
+     * @param string|list<Message> $input
+     * @param array<string, mixed> $options
+     * @return T
+     */
+    private function extractStructured(
+        string $schemaJson,
+        \Closure $decode,
+        string|array $input,
+        ?string $model,
+        int $retries,
+        array $options,
+    ): object {
         $systemPrompt = "You must respond with a valid JSON object matching this schema:\n{$schemaJson}\n"
             . "Respond ONLY with the JSON object. No markdown, no explanation.";
 
@@ -227,8 +285,7 @@ final class AI
             );
 
             try {
-                $json = json_decode($response->content, true, 512, JSON_THROW_ON_ERROR);
-                return SchemaValidator::validate($schema, $json);
+                return $decode($response->content);
             } catch (\JsonException $e) {
                 $lastError = "JSON parse error: {$e->getMessage()}";
             } catch (SchemaValidationException $e) {
