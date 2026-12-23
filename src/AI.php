@@ -34,6 +34,7 @@ use MonkeysLegion\Apex\Schema\SchemaValidator;
 use MonkeysLegion\Apex\Streaming\TextStream;
 use MonkeysLegion\Apex\Tool\ToolDecision;
 use MonkeysLegion\Apex\Tool\ToolExecutor;
+use MonkeysLegion\Apex\Tool\ToolOutput;
 use MonkeysLegion\Apex\Tool\ToolPolicy;
 use MonkeysLegion\Apex\Tool\ToolRegistry;
 
@@ -48,10 +49,14 @@ use MonkeysLegion\Apex\Tool\ToolRegistry;
  */
 final class AI
 {
+    private readonly ToolOutput $toolOutput;
+
     public function __construct(
         private readonly ProviderInterface $provider,
         private readonly ?CostTracker $costTracker = null,
-    ) {}
+    ) {
+        $this->toolOutput = new ToolOutput();
+    }
 
     // ─── Text Generation ─────────────────────────────────
 
@@ -105,19 +110,7 @@ final class AI
             // Execute tools and add results
             $results = $executor->executeAll($response->toolCalls);
             foreach ($results as $result) {
-                $encoded = !$result->success
-                    ? 'Tool execution failed.'
-                    : (is_string($result->output)
-                        ? $result->output
-                        : json_encode($result->output, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
-                // Bound the amount of tool output included in model context.
-                if (mb_strlen($encoded) > 100_000) {
-                    $encoded = mb_substr($encoded, 0, 100_000) . '... [truncated]';
-                }
-                $allMessages[] = Message::tool(
-                    $encoded,
-                    $result->toolCallId,
-                );
+                $allMessages[] = $this->toolOutput->message($result);
             }
 
             // Call LLM again with tool results
@@ -187,7 +180,7 @@ final class AI
             $options['model'] = $model;
         }
 
-        return $this->provider->streamChat($messages, $options);
+        return $this->provider->streamChat($this->toolOutput->screenHistory($messages), $options);
     }
 
     // ─── Structured Output ───────────────────────────────
@@ -302,7 +295,7 @@ final class AI
         if (is_string($input)) {
             $messages[] = Message::user($input);
         } else {
-            $messages = array_merge($messages, $input);
+            $messages = array_merge($messages, $this->toolOutput->screenHistory($input));
         }
         return $messages;
     }

@@ -414,6 +414,12 @@ $agent = new Agent('editor', 'Review drafts', $ai, tools: [$draftTools], toolPol
 
 `Confirm` requires the reviewer to return `true` for that exact call. Missing or failed reviews deny execution. Policy-bound calls run sequentially so approval stays in the calling process. Argument validation checks declared fields, primitive types, enums and numeric bounds before review. Tools must still enforce resource ownership and treat model-generated arguments as untrusted. Without a policy, existing registered tools retain their prior behavior.
 
+### Untrusted tool output
+
+Apex sends results only as tool-role messages correlated with the original call. The built-in tool loops and tool-role history passed to the `AI` facade screen content with the prompt-injection guard. Flagged, invalid UTF-8, or oversized results (over 100,000 bytes) are withheld rather than forwarded; tool exceptions are represented by a generic failure message.
+
+The guard is heuristic, not a security boundary. Keep tool permissions and confirmation rules in application code. Do not reinsert raw tool output into system instructions or send it directly through a provider if you need Apex's screening.
+
 ## Multi-Step Tool Loops
 
 Autonomous tool loops where the AI decides which tools to call and when to stop.
