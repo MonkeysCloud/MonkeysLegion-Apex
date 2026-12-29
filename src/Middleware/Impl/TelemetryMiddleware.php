@@ -16,6 +16,7 @@ namespace MonkeysLegion\Apex\Middleware\Impl;
 
 use MonkeysLegion\Apex\Contract\MiddlewareInterface;
 use MonkeysLegion\Apex\DTO\Response;
+use MonkeysLegion\Apex\Guard\DiagnosticScrubber;
 use MonkeysLegion\Apex\Middleware\MiddlewareContext;
 use Psr\Log\LoggerInterface;
 
@@ -35,6 +36,7 @@ final class TelemetryMiddleware implements MiddlewareInterface
 
     public function __construct(
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?DiagnosticScrubber $scrubber = null,
     ) {
         $this->hasTelemetry = class_exists(\MonkeysLegion\Telemetry\Telemetry::class);
     }
@@ -42,15 +44,16 @@ final class TelemetryMiddleware implements MiddlewareInterface
     public function handle(MiddlewareContext $context, callable $next): mixed
     {
         $start = hrtime(true);
+        $model = $this->scrubber?->text($context->model) ?? $context->model;
 
-        $callback = function () use ($context, $next, $start) {
+        $callback = function () use ($context, $next, $start, $model) {
             try {
                 $result = $next($context);
 
                 $elapsed = (hrtime(true) - $start) / 1e6;
 
                 $logData = [
-                    'model'      => $context->model,
+                    'model'      => $model,
                     'latency_ms' => round($elapsed, 2),
                     'messages'   => count($context->messages),
                 ];
@@ -60,11 +63,12 @@ final class TelemetryMiddleware implements MiddlewareInterface
                     $logData['tokens_out']    = $result->usage->completionTokens;
                     $logData['tokens_total']  = $result->usage->totalTokens;
                     $logData['finish_reason'] = $result->finishReason->value;
-                    $logData['provider']      = $result->provider;
+                    $provider = $this->scrubber?->text($result->provider) ?? $result->provider;
+                    $logData['provider']      = $provider;
 
                     // Record metrics via Telemetry package when available
                     if ($this->hasTelemetry && \MonkeysLegion\Telemetry\Telemetry::isInitialized()) {
-                        $labels = ['model' => $context->model, 'provider' => $result->provider];
+                        $labels = ['model' => $model, 'provider' => $provider];
                         \MonkeysLegion\Telemetry\Telemetry::counter('apex_requests_total', 1.0, $labels);
                         \MonkeysLegion\Telemetry\Telemetry::histogram('apex_latency_ms', $elapsed, $labels);
                         \MonkeysLegion\Telemetry\Telemetry::counter('apex_tokens_total', (float) $result->usage->totalTokens, $labels);
@@ -85,14 +89,13 @@ final class TelemetryMiddleware implements MiddlewareInterface
                 $elapsed = (hrtime(true) - $start) / 1e6;
 
                 $errorData = [
-                    'model'      => $context->model,
+                    'model'      => $model,
                     'latency_ms' => round($elapsed, 2),
-                    'error'      => $e->getMessage(),
                     'exception'  => $e::class,
                 ];
 
                 if ($this->hasTelemetry && \MonkeysLegion\Telemetry\Telemetry::isInitialized()) {
-                    \MonkeysLegion\Telemetry\Telemetry::counter('apex_errors_total', 1.0, ['model' => $context->model]);
+                    \MonkeysLegion\Telemetry\Telemetry::counter('apex_errors_total', 1.0, ['model' => $model]);
                     \MonkeysLegion\Telemetry\Telemetry::log()?->error('AI request failed', $errorData);
                 } else {
                     $this->logger?->error('AI request failed', $errorData);
@@ -105,10 +108,10 @@ final class TelemetryMiddleware implements MiddlewareInterface
         // Wrap in a tracing span if Telemetry is available and initialized
         if ($this->hasTelemetry && \MonkeysLegion\Telemetry\Telemetry::isInitialized()) {
             return \MonkeysLegion\Telemetry\Telemetry::trace(
-                "apex.chat:{$context->model}",
+                "apex.chat:{$model}",
                 $callback,
                 \MonkeysLegion\Telemetry\Tracing\SpanKind::CLIENT,
-                ['model' => $context->model, 'messages' => count($context->messages)],
+                ['model' => $model, 'messages' => count($context->messages)],
             );
         }
 

@@ -18,7 +18,7 @@ use MonkeysLegion\Apex\DTO\Usage;
 use MonkeysLegion\Apex\Exception\BudgetExceededException;
 
 /**
- * Manages per-user/per-tenant cost budgets.
+ * Manages in-memory cost budgets for application-defined scopes.
  */
 final class BudgetManager
 {
@@ -50,23 +50,77 @@ final class BudgetManager
      */
     public function charge(string $scope, string $model, Usage $usage): float
     {
-        $pricing = $this->pricing->get($model);
-        $cost    = ($usage->promptTokens / 1_000_000) * $pricing->inputPerMillion
-                 + ($usage->completionTokens / 1_000_000) * $pricing->outputPerMillion;
+        return $this->chargeScopes([$scope], $model, $usage);
+    }
 
-        if (isset($this->budgets[$scope])) {
-            $newTotal = $this->budgets[$scope]['spent'] + $cost;
-            if ($newTotal > $this->budgets[$scope]['limit']) {
-                throw new BudgetExceededException(
-                    budget: $this->budgets[$scope]['limit'],
-                    spent:  $newTotal,
-                    message: "Budget exceeded for scope '{$scope}'",
-                );
+    /**
+     * Check and charge the same cost to each configured scope, or change none.
+     *
+     * @param list<string> $scopes
+     * @throws BudgetExceededException
+     */
+    public function chargeScopes(array $scopes, string $model, Usage $usage): float
+    {
+        $pricing = $this->pricing->get($model);
+        $cost = ($usage->promptTokens / 1_000_000) * $pricing->inputPerMillion
+              + ($usage->completionTokens / 1_000_000) * $pricing->outputPerMillion;
+
+        $scopes = array_unique($scopes);
+        foreach ($scopes as $scope) {
+            if (isset($this->budgets[$scope])) {
+                $budget = $this->budgets[$scope];
+                $projected = $budget['spent'] + $cost;
+                if ($projected > $budget['limit']) {
+                    throw $this->exceeded($scope, $budget['limit'], $projected);
+                }
             }
-            $this->budgets[$scope]['spent'] = $newTotal;
         }
 
+        $this->recordSpend($scopes, $cost);
         return $cost;
+    }
+
+    /**
+     * Reject a new request when any applicable scope is already exhausted.
+     * This is a preflight check, not a reservation.
+     *
+     * @param list<string> $scopes
+     * @throws BudgetExceededException
+     */
+    public function assertAvailable(array $scopes): void
+    {
+        foreach ($scopes as $scope) {
+            if (isset($this->budgets[$scope])) {
+                $budget = $this->budgets[$scope];
+                if ($budget['spent'] >= $budget['limit']) {
+                    throw $this->exceeded($scope, $budget['limit'], $budget['spent']);
+                }
+            }
+        }
+    }
+
+    /**
+     * Record already incurred spend, including overruns, once per configured scope.
+     *
+     * @param list<string> $scopes
+     */
+    public function recordSpend(array $scopes, float $cost): void
+    {
+        foreach (array_unique($scopes) as $scope) {
+            if (isset($this->budgets[$scope])) {
+                $this->budgets[$scope]['spent'] += $cost;
+            }
+        }
+    }
+
+    private function exceeded(string $scope, float $limit, float $spent): BudgetExceededException
+    {
+        return new BudgetExceededException(
+            budget: $limit,
+            spent: $spent,
+            message: "Budget exceeded for scope '{$scope}'",
+            context: ['scope' => $scope],
+        );
     }
 
     /**

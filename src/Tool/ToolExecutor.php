@@ -17,6 +17,7 @@ namespace MonkeysLegion\Apex\Tool;
 use MonkeysLegion\Apex\DTO\ToolCall;
 use MonkeysLegion\Apex\DTO\ToolResult;
 use MonkeysLegion\Apex\Exception\ToolExecutionException;
+use MonkeysLegion\Apex\Internal\ForkResultChannel;
 
 /**
  * Executes tool calls against registered tool objects.
@@ -29,6 +30,7 @@ final class ToolExecutor
     public function __construct(
         private readonly ToolRegistry $registry,
         private readonly float $timeout = 30.0,
+        private readonly ?ToolPolicy $policy = null,
     ) {}
 
     /**
@@ -48,7 +50,25 @@ final class ToolExecutor
 
         try {
             $method = $tool['method'];
+            if ($this->policy !== null) {
+                if ($this->policy->decision($toolCall->name) === ToolDecision::Deny) {
+                    return new ToolResult($toolCall->id, null, false, 'Tool denied by policy.');
+                }
+                if (!ToolArgumentValidator::accepts($toolCall->arguments, $this->registry->argumentSchema($toolCall->name))) {
+                    return new ToolResult($toolCall->id, null, false, 'Tool arguments do not match the schema.');
+                }
+            }
             $args = $this->resolveArguments($method, $toolCall->arguments);
+            if ($this->policy !== null) {
+                try {
+                    $approved = $this->policy->approves($toolCall);
+                } catch (\Throwable) {
+                    $approved = false;
+                }
+                if (!$approved) {
+                    return new ToolResult($toolCall->id, null, false, 'Tool confirmation was not granted.');
+                }
+            }
             $output = $method->invokeArgs($tool['object'], $args);
 
             return new ToolResult(
@@ -69,17 +89,18 @@ final class ToolExecutor
     /**
      * Execute multiple tool calls.
      *
-     * Uses parallel execution via pcntl_fork when the ext-pcntl extension
-     * is available and there are multiple tool calls. Falls back to
-     * sequential execution otherwise.
+     * Forked execution requires PCNTL, POSIX and stream socket pairs. Forked
+     * results are limited to arrays and JSON scalars within the IPC limits;
+     * unsupported outputs return a failed ToolResult without a retry.
      *
      * @param list<ToolCall> $toolCalls
      * @return list<ToolResult>
      */
     public function executeAll(array $toolCalls): array
     {
-        // Use parallel execution only when we have multiple calls and pcntl
-        if (count($toolCalls) > 1 && function_exists('pcntl_fork') && function_exists('socket_create_pair')) {
+        // Keep policy-bound calls on the caller thread so reviewers can use
+        // application state and approval is never requested in a fork.
+        if ($this->policy === null && count($toolCalls) > 1 && ForkResultChannel::available()) {
             return $this->executeParallel($toolCalls);
         }
 
@@ -94,80 +115,29 @@ final class ToolExecutor
      */
     private function executeParallel(array $toolCalls): array
     {
-        /** @var array<int, array{pid: int, socket: \Socket, index: int}> $children */
-        $children = [];
-        $results  = array_fill(0, count($toolCalls), null);
+        $results = [];
+        $worker = function (ToolCall $call): array {
+            $result = $this->execute($call);
+            return ['output' => $result->output, 'success' => $result->success, 'error' => $result->error];
+        };
 
-        foreach ($toolCalls as $i => $tc) {
-            $pair = [];
-            if (!socket_create_pair(AF_UNIX, SOCK_STREAM, 0, $pair)) {
-                // Fallback to sequential on socket failure
-                return array_map(fn(ToolCall $tc) => $this->execute($tc), $toolCalls);
-            }
-
-            $pid = pcntl_fork();
-            if ($pid === -1) {
-                // Fork failed — fallback to sequential
-                socket_close($pair[0]);
-                socket_close($pair[1]);
-                return array_map(fn(ToolCall $tc) => $this->execute($tc), $toolCalls);
-            }
-
-            if ($pid === 0) {
-                // Child process
-                socket_close($pair[0]);
-                $result = $this->execute($tc);
-                $data = serialize($result);
-                socket_write($pair[1], $data, strlen($data));
-                socket_close($pair[1]);
-                // Use posix_exit to avoid running PHP shutdown handlers/destructors
-                if (function_exists('posix_kill')) {
-                    posix_kill(getmypid(), 9);
-                }
-                exit(0); // @codeCoverageIgnore
-            }
-
-            // Parent process
-            socket_close($pair[1]);
-            $children[] = ['pid' => $pid, 'socket' => $pair[0], 'index' => $i];
-        }
-
-        // Collect results from children
-        foreach ($children as $child) {
-            $data = '';
-            // Set a read timeout to prevent infinite loops
-            // Note: SO_RCVTIMEO may not be supported on AF_UNIX sockets (macOS)
-            @socket_set_option($child['socket'], SOL_SOCKET, SO_RCVTIMEO, ['sec' => (int) $this->timeout, 'usec' => 0]);
-            while (true) {
-                $chunk = @socket_read($child['socket'], 65536);
-                if ($chunk === false || $chunk === '') {
-                    break;
-                }
-                $data .= $chunk;
-            }
-            socket_close($child['socket']);
-
-            pcntl_waitpid($child['pid'], $status);
-
-            if ($data !== '') {
-                $result = @unserialize($data);
-                if ($result instanceof ToolResult) {
-                    $results[$child['index']] = $result;
-                }
-            }
-
-            // If deserialization failed, create an error result
-            if ($results[$child['index']] === null) {
-                $results[$child['index']] = new ToolResult(
-                    toolCallId: $toolCalls[$child['index']]->id,
+        foreach (ForkResultChannel::map($toolCalls, $worker, $this->timeout) as $index => $data) {
+            $call = $toolCalls[$index];
+            if ($data === null) {
+                $results[] = $this->execute($call);
+            } elseif (is_array($data) && count($data) === 3 && array_key_exists('output', $data)
+                && is_bool($data['success'] ?? null) && array_key_exists('error', $data)
+                && ($data['error'] === null || is_string($data['error']))) {
+                $results[] = new ToolResult($call->id, $data['output'], $data['success'], $data['error']);
+            } else {
+                $results[] = new ToolResult(
+                    toolCallId: $call->id,
                     output: null,
                     success: false,
-                    error: 'Parallel execution failed for tool',
+                    error: $data instanceof \RuntimeException ? $data->getMessage() : 'Invalid tool IPC result',
                 );
             }
         }
-
-        /** @var list<ToolResult> */
         return $results;
     }
 

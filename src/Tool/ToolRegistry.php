@@ -79,6 +79,12 @@ final class ToolRegistry
         ];
     }
 
+    /** @return array<string, mixed> */
+    public function argumentSchema(string $name): array
+    {
+        return $this->tools[$name]['schema']['function']['parameters'] ?? [];
+    }
+
     /**
      * @return list<string>
      */

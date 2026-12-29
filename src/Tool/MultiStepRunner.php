@@ -17,8 +17,6 @@ namespace MonkeysLegion\Apex\Tool;
 use MonkeysLegion\Apex\AI;
 use MonkeysLegion\Apex\DTO\Message;
 use MonkeysLegion\Apex\DTO\Response;
-use MonkeysLegion\Apex\DTO\ToolResult;
-use MonkeysLegion\Apex\Enum\FinishReason;
 
 /**
  * Runs multi-step tool call loops until the LLM stops requesting tools.
@@ -48,6 +46,9 @@ final class MultiStepRunner
         }
 
         $steps = 0;
+        $output = new ToolOutput();
+        // This runner owns tool execution; do not run the AI facade's inner loop.
+        $options['maxSteps'] = 0;
 
         while ($steps < $this->maxSteps) {
             $response = $this->ai->generate($messages, options: $options);
@@ -62,13 +63,7 @@ final class MultiStepRunner
 
             // Execute each tool call
             foreach ($response->toolCalls as $tc) {
-                $result = $this->executor->execute($tc);
-                $messages[] = Message::tool(
-                    $result->success
-                        ? (is_string($result->output) ? $result->output : json_encode($result->output))
-                        : "Error: {$result->error}",
-                    $tc->id,
-                );
+                $messages[] = $output->message($this->executor->execute($tc));
             }
         }
 
