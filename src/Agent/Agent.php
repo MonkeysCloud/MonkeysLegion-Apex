@@ -16,9 +16,11 @@ namespace MonkeysLegion\Apex\Agent;
 
 use MonkeysLegion\Apex\AI;
 use MonkeysLegion\Apex\Contract\MemoryInterface;
+use MonkeysLegion\Apex\Cost\CostTracker;
 use MonkeysLegion\Apex\DTO\Message;
 use MonkeysLegion\Apex\DTO\Response;
 use MonkeysLegion\Apex\Memory\SlidingWindowMemory;
+use MonkeysLegion\Apex\Tool\ToolPolicy;
 
 /**
  * AI Agent — autonomous entity with role, tools, and memory.
@@ -38,6 +40,7 @@ final class Agent
         private readonly array  $tools = [],
         private readonly array  $config = [],
         ?MemoryInterface        $memory = null,
+        private readonly ?ToolPolicy $toolPolicy = null,
     ) {
         $this->memory = $memory ?? new SlidingWindowMemory();
     }
@@ -63,6 +66,7 @@ final class Agent
             $this->memory->messages(),
             system: $this->role,
             options: $options,
+            toolPolicy: $this->toolPolicy,
         );
 
         $this->memory->add(Message::assistant($response->content));
@@ -76,6 +80,17 @@ final class Agent
     public function memory(): MemoryInterface
     {
         return $this->memory;
+    }
+
+    /** @internal Used to synchronize request accounting after a fork. */
+    public function costTracker(): ?CostTracker
+    {
+        return $this->ai->costs();
+    }
+
+    public function hasToolPolicy(): bool
+    {
+        return $this->toolPolicy !== null;
     }
 
     /**

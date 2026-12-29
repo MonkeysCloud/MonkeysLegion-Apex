@@ -30,7 +30,7 @@ final class WarnAction
     {
         $this->logger?->warning('Guard warning', [
             'validator'  => $result->validator,
-            'violations' => $result->violations,
+            'violation_count' => count($result->violations),
         ]);
 
         return $result;

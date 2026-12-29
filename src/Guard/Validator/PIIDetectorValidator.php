@@ -50,11 +50,11 @@ final class PIIDetectorValidator implements GuardInterface
             if (isset(self::PATTERNS[$entity])) {
                 if (preg_match_all(self::PATTERNS[$entity], $text, $matches)) {
                     $found[$entity] = $matches[0];
-                    $redacted = preg_replace(
+                    $redacted = preg_replace_callback(
                         self::PATTERNS[$entity],
-                        $this->mask,
+                        fn (): string => $this->mask,
                         $redacted,
-                    );
+                    ) ?? '[REDACTED]';
                 }
             }
         }

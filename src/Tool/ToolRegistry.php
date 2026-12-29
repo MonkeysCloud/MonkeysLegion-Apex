@@ -79,6 +79,23 @@ final class ToolRegistry
         ];
     }
 
+    /** @return array<string, mixed> Local validation schema; provider definitions are unchanged. */
+    public function argumentSchema(string $name): array
+    {
+        $tool = $this->tools[$name] ?? null;
+        if ($tool === null) {
+            return [];
+        }
+
+        $schema = $tool['schema']['function']['parameters'];
+        foreach ($tool['method']->getParameters() as $parameter) {
+            if ($parameter->allowsNull()) {
+                $schema['properties'][$parameter->getName()]['nullable'] = true;
+            }
+        }
+        return $schema;
+    }
+
     /**
      * @return list<string>
      */

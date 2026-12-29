@@ -17,6 +17,7 @@ namespace MonkeysLegion\Apex\Cost;
 use MonkeysLegion\Apex\Contract\CostTrackerInterface;
 use MonkeysLegion\Apex\DTO\Cost;
 use MonkeysLegion\Apex\DTO\Usage;
+use MonkeysLegion\Apex\Guard\DiagnosticScrubber;
 
 /**
  * Tracks cost of AI requests in-memory.
@@ -28,6 +29,7 @@ final class CostTracker implements CostTrackerInterface
 
     public function __construct(
         private readonly PricingRegistry $pricing,
+        private readonly ?DiagnosticScrubber $scrubber = null,
     ) {}
 
     /**
@@ -42,12 +44,18 @@ final class CostTracker implements CostTrackerInterface
         $cost = new Cost(
             inputCost:  ($usage->promptTokens / 1_000_000) * $pricing->inputPerMillion,
             outputCost: ($usage->completionTokens / 1_000_000) * $pricing->outputPerMillion,
-            model:      $model,
-            metadata:   $metadata,
+            model:      $this->scrubber?->text($model) ?? $model,
+            metadata:   $this->scrubber?->metadata($metadata) ?? $metadata,
         );
 
         $this->requests[] = $cost;
         return $cost;
+    }
+
+    /** @internal Import an already priced and scrubbed record from a worker. */
+    public function appendRecordedCost(Cost $cost): void
+    {
+        $this->requests[] = $cost;
     }
 
     /**

@@ -28,11 +28,15 @@ use MonkeysLegion\Apex\Enum\Role;
 use MonkeysLegion\Apex\Exception\SchemaValidationException;
 use MonkeysLegion\Apex\Guard\Guard;
 use MonkeysLegion\Apex\Pipeline\Pipeline;
+use MonkeysLegion\Apex\Schema\DtoSchema;
 use MonkeysLegion\Apex\Schema\Schema;
 use MonkeysLegion\Apex\Schema\SchemaCompiler;
 use MonkeysLegion\Apex\Schema\SchemaValidator;
 use MonkeysLegion\Apex\Streaming\TextStream;
+use MonkeysLegion\Apex\Tool\ToolDecision;
 use MonkeysLegion\Apex\Tool\ToolExecutor;
+use MonkeysLegion\Apex\Tool\ToolOutput;
+use MonkeysLegion\Apex\Tool\ToolPolicy;
 use MonkeysLegion\Apex\Tool\ToolRegistry;
 
 /**
@@ -46,15 +50,13 @@ use MonkeysLegion\Apex\Tool\ToolRegistry;
  */
 final class AI
 {
-    private ToolRegistry $toolRegistry;
-    private ToolExecutor $toolExecutor;
+    private readonly ToolOutput $toolOutput;
 
     public function __construct(
         private readonly ProviderInterface $provider,
         private readonly ?CostTracker $costTracker = null,
     ) {
-        $this->toolRegistry = new ToolRegistry();
-        $this->toolExecutor = new ToolExecutor($this->toolRegistry);
+        $this->toolOutput = new ToolOutput();
     }
 
     // ─── Text Generation ─────────────────────────────────
@@ -70,14 +72,26 @@ final class AI
         ?string      $system = null,
         ?string      $model = null,
         array        $options = [],
+        ?ToolPolicy  $toolPolicy = null,
     ): Response {
         $messages = $this->normalizeInput($input, $system);
 
-        // Register tool objects if provided
+        // An AI instance can be shared across agents; their tool allowlists are per call.
+        $registry = new ToolRegistry();
         if (isset($options['tools'])) {
-            $this->toolRegistry->register($options['tools']);
-            $options['tools'] = $this->toolRegistry->compile();
+            $registry->register($options['tools']);
+            $options['tools'] = $registry->compile();
+            if ($toolPolicy !== null) {
+                $options['tools'] = array_values(array_filter(
+                    $options['tools'],
+                    static fn (array $tool): bool => $toolPolicy->decision($tool['function']['name']) !== ToolDecision::Deny,
+                ));
+                if ($options['tools'] === []) {
+                    unset($options['tools']);
+                }
+            }
         }
+        $executor = new ToolExecutor($registry, policy: $toolPolicy);
 
         if ($model !== null) {
             $options['model'] = $model;
@@ -95,19 +109,9 @@ final class AI
             $allMessages[] = Message::assistant($response->content, $response->toolCalls);
 
             // Execute tools and add results
-            $results = $this->toolExecutor->executeAll($response->toolCalls);
+            $results = $executor->executeAll($response->toolCalls);
             foreach ($results as $result) {
-                $encoded = is_string($result->output)
-                    ? $result->output
-                    : json_encode($result->output, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-                // Enforce maximum tool output size to prevent context injection
-                if (mb_strlen($encoded) > 100_000) {
-                    $encoded = mb_substr($encoded, 0, 100_000) . '... [truncated]';
-                }
-                $allMessages[] = Message::tool(
-                    $encoded,
-                    $result->toolCallId,
-                );
+                $allMessages[] = $this->toolOutput->message($result);
             }
 
             // Call LLM again with tool results
@@ -177,7 +181,7 @@ final class AI
             $options['model'] = $model;
         }
 
-        return $this->provider->streamChat($messages, $options);
+        return $this->provider->streamChat($this->toolOutput->screenHistory($messages), $options);
     }
 
     // ─── Structured Output ───────────────────────────────
@@ -198,9 +202,66 @@ final class AI
         int          $retries = 3,
         array        $options = [],
     ): Schema {
-        $jsonSchema = SchemaCompiler::compile($schema);
-        $schemaJson = json_encode($jsonSchema, JSON_PRETTY_PRINT);
+        return $this->extractStructured(
+            (string) json_encode(SchemaCompiler::compile($schema), JSON_PRETTY_PRINT),
+            static fn (string $content): Schema => SchemaValidator::validate(
+                $schema,
+                json_decode($content, true, 512, JSON_THROW_ON_ERROR),
+            ),
+            $input,
+            $model,
+            $retries,
+            $options,
+        );
+    }
 
+    /**
+     * Extract into a plain PHP DTO using its constructor and optional inline OpenAPI metadata.
+     *
+     * @template T of object
+     * @param class-string<T> $dto
+     * @param string|list<Message> $input
+     * @param array<string, mixed> $options
+     * @param array<string, mixed> $openApiSchema
+     * @return T
+     */
+    public function extractDto(
+        string       $dto,
+        string|array $input,
+        ?string      $model = null,
+        int          $retries = 3,
+        array        $options = [],
+        array        $openApiSchema = [],
+    ): object {
+        if ($retries < 1) {
+            throw new \InvalidArgumentException('DTO extraction requires at least one attempt');
+        }
+        $schema = DtoSchema::forClass($dto, $openApiSchema);
+        return $this->extractStructured(
+            json_encode($schema->toJsonSchema(), JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR),
+            $schema->fromJson(...),
+            $input,
+            $model,
+            $retries,
+            $options,
+        );
+    }
+
+    /**
+     * @template T of object
+     * @param \Closure(string): T $decode
+     * @param string|list<Message> $input
+     * @param array<string, mixed> $options
+     * @return T
+     */
+    private function extractStructured(
+        string $schemaJson,
+        \Closure $decode,
+        string|array $input,
+        ?string $model,
+        int $retries,
+        array $options,
+    ): object {
         $systemPrompt = "You must respond with a valid JSON object matching this schema:\n{$schemaJson}\n"
             . "Respond ONLY with the JSON object. No markdown, no explanation.";
 
@@ -224,8 +285,7 @@ final class AI
             );
 
             try {
-                $json = json_decode($response->content, true, 512, JSON_THROW_ON_ERROR);
-                return SchemaValidator::validate($schema, $json);
+                return $decode($response->content);
             } catch (\JsonException $e) {
                 $lastError = "JSON parse error: {$e->getMessage()}";
             } catch (SchemaValidationException $e) {
@@ -292,7 +352,7 @@ final class AI
         if (is_string($input)) {
             $messages[] = Message::user($input);
         } else {
-            $messages = array_merge($messages, $input);
+            $messages = array_merge($messages, $this->toolOutput->screenHistory($input));
         }
         return $messages;
     }

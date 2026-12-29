@@ -66,7 +66,6 @@ final class PipelineRunner
             ]);
         } else {
             $this->logger?->error("Pipeline [{$name}] failed", [
-                'error'       => $result->error,
                 'duration_ms' => $result->durationMs,
             ]);
         }
