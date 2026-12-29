@@ -28,6 +28,7 @@ final class ToolArgumentValidator
                 'array' => is_array($value) && array_is_list($value),
                 default => false,
             };
+            $valid = $valid || ($value === null && ($rule['nullable'] ?? false) === true);
             if (!$valid || (isset($rule['enum']) && !in_array($value, $rule['enum'], true))) {
                 return false;
             }

@@ -16,6 +16,7 @@ namespace MonkeysLegion\Apex\Agent;
 
 use MonkeysLegion\Apex\AI;
 use MonkeysLegion\Apex\Contract\MemoryInterface;
+use MonkeysLegion\Apex\Cost\CostTracker;
 use MonkeysLegion\Apex\DTO\Message;
 use MonkeysLegion\Apex\DTO\Response;
 use MonkeysLegion\Apex\Memory\SlidingWindowMemory;
@@ -79,6 +80,12 @@ final class Agent
     public function memory(): MemoryInterface
     {
         return $this->memory;
+    }
+
+    /** @internal Used to synchronize request accounting after a fork. */
+    public function costTracker(): ?CostTracker
+    {
+        return $this->ai->costs();
     }
 
     public function hasToolPolicy(): bool

@@ -7,6 +7,7 @@ namespace MonkeysLegion\Apex\Tests;
 use MonkeysLegion\Apex\Agent\Agent;
 use MonkeysLegion\Apex\Agent\Orchestration\ParallelOrchestrator;
 use MonkeysLegion\Apex\AI;
+use MonkeysLegion\Apex\Cost\{CostTracker, PricingRegistry};
 use MonkeysLegion\Apex\DTO\Cost;
 use MonkeysLegion\Apex\DTO\Response;
 use MonkeysLegion\Apex\DTO\ToolCall;
@@ -118,6 +119,34 @@ final class ForkResultIpcTest extends TestCase
         self::assertNull($results[1]['response']->toolCalls);
         self::assertSame(['task', $large], array_column($a->memory()->messages(), 'content'));
         self::assertSame(['task', 'second'], array_column($b->memory()->messages(), 'content'));
+        self::assertSame(0, $first->calledTimes());
+        self::assertSame(0, $second->calledTimes());
+    }
+
+    public function testForkedAgentsAppendOnlyNewCostsToTheirSharedTracker(): void
+    {
+        $pricing = new PricingRegistry();
+        $pricing->register('billed-model', 2.0, 8.0);
+        $tracker = new CostTracker($pricing);
+        $existing = $tracker->record('billed-model', new Usage(5, 1), ['source' => 'parent']);
+        $first = FakeProvider::create()->respondWith(new Response(
+            'first', FinishReason::Stop, new Usage(100, 50), model: 'billed-model',
+        ));
+        $second = FakeProvider::create()->respondWith(new Response(
+            'second', FinishReason::Stop, new Usage(200, 25), model: 'billed-model',
+        ));
+        $ai = new AI($first, costTracker: $tracker);
+        $agents = [new Agent('a', 'role', $ai), new Agent('b', 'role', new AI($second, costTracker: $tracker))];
+
+        $results = (new ParallelOrchestrator())->run($agents, 'task');
+
+        self::assertSame(['a', 'b'], array_column($results, 'agent'));
+        self::assertCount(3, $ai->costs()->all());
+        self::assertSame($existing, $tracker->all()[0]);
+        self::assertEqualsWithDelta(0.0006, $tracker->all()[1]->total, 1e-10);
+        self::assertEqualsWithDelta(0.0006, $tracker->all()[2]->total, 1e-10);
+        self::assertSame(3, $ai->stats()->summary['count']);
+        self::assertEqualsWithDelta($existing->total + 0.0012, $ai->stats()->summary['total'], 1e-10);
         self::assertSame(0, $first->calledTimes());
         self::assertSame(0, $second->calledTimes());
     }
