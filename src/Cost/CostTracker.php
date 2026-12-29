@@ -52,6 +52,12 @@ final class CostTracker implements CostTrackerInterface
         return $cost;
     }
 
+    /** @internal Import an already priced and scrubbed record from a worker. */
+    public function appendRecordedCost(Cost $cost): void
+    {
+        $this->requests[] = $cost;
+    }
+
     /**
      * Get total cost across all tracked requests.
      */

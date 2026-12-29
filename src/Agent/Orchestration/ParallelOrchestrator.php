@@ -70,7 +70,16 @@ final class ParallelOrchestrator implements OrchestratorInterface
     private function runForked(array $agents, string $task): array
     {
         $results = [];
-        $worker = static fn(Agent $agent): array => self::packResponse($agent->run($task));
+        $worker = static function (Agent $agent) use ($task): array {
+            $tracker = $agent->costTracker();
+            $offset = count($tracker?->all() ?? []);
+            $response = $agent->run($task);
+
+            return [
+                'response' => self::packResponse($response),
+                'costs' => array_map(self::packCost(...), array_slice($tracker?->all() ?? [], $offset)),
+            ];
+        };
         foreach (ForkResultChannel::map($agents, $worker, self::IPC_TIMEOUT_SECONDS) as $index => $data) {
             $agent = $agents[$index];
             if ($data === null) {
@@ -80,9 +89,19 @@ final class ParallelOrchestrator implements OrchestratorInterface
                     if ($data instanceof \RuntimeException) {
                         throw $data;
                     }
-                    $response = self::unpackResponse($data);
+                    if (!is_array($data['response'] ?? null) || !is_array($data['costs'] ?? null)
+                        || !array_is_list($data['costs'])) {
+                        throw new \RuntimeException('Invalid agent IPC result');
+                    }
+                    $response = self::unpackResponse($data['response']);
+                    $costs = array_map(static fn(mixed $cost): Cost => self::unpackCost($cost)
+                        ?? throw new \RuntimeException('Missing agent IPC cost'), $data['costs']);
                 } catch (\RuntimeException $e) {
                     throw new AIException("Parallel agent {$agent->name} failed: {$e->getMessage()}", previous: $e);
+                }
+                $tracker = $agent->costTracker();
+                foreach ($costs as $cost) {
+                    $tracker?->appendRecordedCost($cost);
                 }
                 $agent->memory()->add(Message::user($task));
                 $agent->memory()->add(Message::assistant($response->content));
@@ -94,7 +113,6 @@ final class ParallelOrchestrator implements OrchestratorInterface
 
     private static function packResponse(Response $response): array
     {
-        $cost = $response->cost;
         if ($response->toolCalls !== null && !array_is_list($response->toolCalls)) {
             throw new \RuntimeException('Unsupported worker IPC result: tool calls must be a list');
         }
@@ -112,14 +130,7 @@ final class ParallelOrchestrator implements OrchestratorInterface
             'model' => $response->model,
             'provider' => $response->provider,
             'latency_ms' => $response->latencyMs,
-            'cost' => $cost === null ? null : [
-                'input' => $cost->inputCost,
-                'output' => $cost->outputCost,
-                'model' => $cost->model,
-                'timestamp' => $cost->timestamp->format('U.u'),
-                'timezone' => $cost->timestamp->getTimezone()->getName(),
-                'metadata' => $cost->metadata,
-            ],
+            'cost' => $response->cost === null ? null : self::packCost($response->cost),
             'metadata' => $response->metadata,
         ];
     }
@@ -164,6 +175,18 @@ final class ParallelOrchestrator implements OrchestratorInterface
             cost: self::unpackCost($data['cost']),
             metadata: $data['metadata'],
         );
+    }
+
+    private static function packCost(Cost $cost): array
+    {
+        return [
+            'input' => $cost->inputCost,
+            'output' => $cost->outputCost,
+            'model' => $cost->model,
+            'timestamp' => $cost->timestamp->format('U.u'),
+            'timezone' => $cost->timestamp->getTimezone()->getName(),
+            'metadata' => $cost->metadata,
+        ];
     }
 
     private static function unpackCost(mixed $data): ?Cost

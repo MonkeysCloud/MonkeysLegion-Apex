@@ -47,6 +47,37 @@ final class ToolPolicyTest extends TestCase
         self::assertSame([[2, 'draft']], $fixture->writes);
     }
 
+    public function testNullableArgumentsReachAllowedAndConfirmedTools(): void
+    {
+        $registry = new ToolRegistry();
+        $registry->register([new class {
+            #[Tool]
+            public function nullable(?string $value): string { return $value ?? 'explicit null'; }
+
+            #[Tool]
+            public function strict(string $value): string { return $value; }
+        }]);
+        $call = new ToolCall('nullable', 'nullable', ['value' => null]);
+        $reviews = 0;
+        $review = new HumanInLoopStep(static function (PipelineContext $context) use (&$reviews): bool {
+            ++$reviews;
+            self::assertSame(['value' => null], $context->get('tool_call')->arguments);
+            return true;
+        });
+
+        foreach ([ToolDecision::Allow, ToolDecision::Confirm] as $decision) {
+            $executor = new ToolExecutor($registry, policy: new ToolPolicy([
+                'nullable' => $decision, 'strict' => ToolDecision::Confirm,
+            ], $review));
+            self::assertSame('explicit null', $executor->execute($call)->output);
+            self::assertFalse($executor->execute(new ToolCall('wrong', 'nullable', ['value' => 42]))->success);
+            self::assertFalse($executor->execute(new ToolCall('missing', 'nullable'))->success);
+            self::assertFalse($executor->execute(new ToolCall('strict', 'strict', ['value' => null]))->success);
+        }
+        self::assertSame(1, $reviews);
+        self::assertSame(['type' => 'string'], $registry->compile()[0]['function']['parameters']['properties']['value']);
+    }
+
     public function testMissingOrFailingConfirmationFailsClosed(): void
     {
         [$registry, $fixture] = $this->fixture();
